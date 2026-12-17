@@ -43,13 +43,15 @@
     "lint": "oxlint src",
     "format:check": "prettier --check .",
     "check": "npm run lint && npm run format:check && node --input-type=module -e \"await import('./src/render.mjs')\"",
-    "build": "node --input-type=module -e \"await import('./src/render.mjs'); console.log('src OK')\""
+    "build": "node --input-type=module -e \"await import('./src/render.mjs'); console.log('src OK')\"",
+    "verify:package": "node scripts/verify-package.mjs"
   },
   "devDependencies": {
     "oxlint": "1.98.0",
     "prettier": "3.10.3"
   },
   "dependencies": {
+    "@jason1258t/mc-resources": "0.1.0",
     "jvm-class-inspector": "0.1.0"
   }
 }

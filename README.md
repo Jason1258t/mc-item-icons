@@ -11,29 +11,52 @@
 собственной сборкой, экспортами и документацией. Пакет пока не опубликован в npm.
 Флаг `private: true` предотвращает случайную публикацию незавершённого пакета.
 
-- [Подготовка реализации #866](https://tfc-plans-fd2c.web.app/dev?task=866) — выполнена (эта карточка).
+- [Подготовка реализации #866](https://tfc-plans-fd2c.web.app/dev?task=866) — выполнена.
 - [Первая публикация #867](https://tfc-plans-fd2c.web.app/dev?task=867) — ожидает проверенного кандидата.
 - [Интеграция потребителей #868](https://tfc-plans-fd2c.web.app/dev?task=868) — после публикации проверенной версии.
 
+## Зависимости и происхождение
+
+Общие примитивы работы с ZIP, слоями ресурсов, моделями и блокстейтами поставляются
+зависимостью `@jason1258t/mc-resources` строго версии `0.1.0`. Модули `src/jars.mjs`
+и `src/resources.mjs` сохраняют публичный API пакета и добавляют только адаптеры
+путей сборки (`MC_RESOURCES_WORK_DIR`, `MC_RESOURCES_MODS_DIR`,
+`MC_RESOURCES_KUBEJS_DIR`, `MC_RESOURCES_PACK_MANIFEST`, `TFC_MINECRAFT_RESOURCES`,
+`TFC_PLATFORM_JAR`, `TFC_PLATFORM_SOURCES`) и раскрытие jar-слоёв для атласов.
+Сторонние исходники и лицензии перечислены в [NOTICE](NOTICE) и [SOURCE.md](SOURCE.md).
+
 ## Границы API
 
-Основной вход — `src/render.mjs`:
+Публичные точки входа заданы в `exports` файла `package.json`:
 
-- `renderId(layers, id, opts)` — PNG по id блока/предмета/модели (`kind: block|item|model|icon`,
-  `state`, `view`, `size`, `aa`).
-- `renderModel(layers, parts, opts)` — 3D/ортографический рендер частей модели.
-- `renderFlat(layers, specs, size)` — плоские слои (вёбра, броня).
-- `renderGenerated(layers, model, size)` — предметы `item/generated`.
-- `textureImage(t, size)` — текстура как есть.
-- `makeRenderer({ findAsset, outIcons, cacheDir, size })` — генератор иконок
-  `icons3d` с кешем по содержимому (`src/icons3d.mjs`).
-- `loadTexture(layers, id)`, `loadModel(layers, id)`, `findResource(layers, p)` —
-  ресурсы и модели (`src/resources.mjs`).
-- `fluidLook(id)` — текстура и окраска жидкости (`src/fluids.mjs`).
-- `geoModel(layers, id, opts)` — модели GeckoLib (`src/geoModels.mjs`).
+- `.` и `./render` (`src/render.mjs`) — движок рендера: `renderId`, `renderModel`,
+  `renderFlat`, `renderGenerated`, `renderCli`, `textureImage`, `loadTexture`,
+  `guiModel`, `modelContext`, `codeModel`, `codeBlock`, `objTriangles`,
+  `flatLoaderSpecs`, `palettedTextures`, `DRAWN_LOADERS`, `ieObjDrawable`.
+- `./icons3d` (`src/icons3d.mjs`) — генератор иконок `makeRenderer`.
+- `./resources` (`src/resources.mjs`) — адаптеры слоёв (`createLayers`,
+  `resourceLayers`, `modJarsLayer`, `platformLayers`, `addonDirs`,
+  `minecraftResources`) и реэкспорт общих функций (`findResource`, `readJsonRes`,
+  `loadModel`, `resolveTexture`, `resolveFaceTexture`, `resLoc`, `modelPath`,
+  `texturePath`, `blockstatePath`, `parseState`, `stateText`, `whenMatches`,
+  `statePropsOf`, `pickVariant`, `atlasSprites`).
+- `./jars` (`src/jars.mjs`) — адаптеры jar (`jarList`, `jarToc`, `readEntry`,
+  `resolveJar`, `platform`, `setPlatformAssets`, `platformAssets`, `nestedJars`,
+  `allJars`, `jarFile`, `isCandidate`, `CANDIDATES`, `pathMatcher`, `javap`) и
+  реэкспорт `zipEntries`, `zipRead` из `@jason1258t/mc-resources`.
+- `./fluids` (`src/fluids.mjs`) — `fluidLook`, `dyeColors`.
+- `./map-png` (`src/map-png.mjs`) — `encodePng`, `decodePng`.
+- `./entityModels` (`src/entityModels.mjs`) — `Pose`, `box`, `part`, `renderPart`,
+  `apply`, `applyDir`, матрицы `ident`, `mul`, `T`, `S`, `R`, `DEG`.
+- `./geoModels` (`src/geoModels.mjs`) — `geoModel`, `geoPath`, `isGeoId`,
+  `geoTextureId`.
+- `./models` (`src/models/index.mjs`) — реестр обработчиков модов
+  (`registryLoaders`, `expandLoader`, `flatLoader`, `objCallback`, `codeItemModel`,
+  `codeBlockModel`).
 
-Ресурсы передаются ячевиками через `createLayers(options)` — нет жёсткой привязки
-к структуре TFC (`instance/`, `tools/`, KubeJS).
+Ресурсы передаются слоями через `createLayers(options)` — нет жёсткой привязки
+к структуре TFC (`instance/`, `tools/`, KubeJS). Пакет не требует checkout TFC,
+соседних каталогов или игровых ресурсов для установки и сборки.
 
 ## Поддерживаемые обработчики моделей
 
@@ -44,10 +67,13 @@ Create Submarine. Обработчик, который не справился, 
 
 ## Проверка
 
+Требуется Node.js >=22 (см. `engines` в `package.json`); CI проверяет Node.js 22 и 24.
+
 ```
 npm ci
 npm run check      # oxlint + prettier + импорт модуля
 npm run build      # проверка импорта render.mjs
+npm run verify:package  # public exports, tarball и чистая установка из него
 ```
 
 CLI (прямой запуск, без установки):

@@ -352,9 +352,11 @@ export function geoModel(
       warns.push(
         `кость ${b.name}: родителя ${b.parent} нет — считается корнем`,
       );
-    if (b.parent && byName.has(b.parent))
-      (kids.get(b.parent) ?? kids.set(b.parent, [])).push(b);
-    else roots.push(b);
+    if (b.parent && byName.has(b.parent)) {
+      const list = kids.get(b.parent);
+      if (list) list.push(b);
+      else kids.set(b.parent, [b]);
+    } else roots.push(b);
   }
   const only = bones
     ? new Set(

@@ -1,6 +1,7 @@
 /**
- * Чтение jar-архивов без зависимостей: оглавление из центрального каталога zip,
- * чтение записи, вложенные jar (jar-in-jar).
+ * Чтение jar-архивов сборки поверх @jason1258t/mc-resources 0.1.0: примитивы ZIP
+ * (zipEntries, zipRead) реэкспортируются из зависимости, здесь — адаптеры mods-папки,
+ * вложенных jar (jar-in-jar), Minecraft/NeoForge и вспомогательные функции CLI.
  *
  * Конфигурация через переменные окружения:
  *   MC_RESOURCES_MODS_DIR — папка с jar модами (по умолчанию ./mods)
@@ -13,115 +14,15 @@
 import { execFile } from "node:child_process";
 import fs from "node:fs";
 import path from "node:path";
-import zlib from "node:zlib";
+import { zipEntries, zipRead } from "@jason1258t/mc-resources";
+
+export { zipEntries, zipRead };
 
 const MODS = process.env.MC_RESOURCES_MODS_DIR ?? path.resolve("mods");
 const WORK = process.env.MC_RESOURCES_WORK_DIR ?? path.resolve(".");
 
 const PLATFORM = "minecraft";
 const PLATFORM_SOURCES = "minecraft-sources";
-
-/** Источник байтов zip: файл на диске или буфер (вложенный jar) */
-function source(src) {
-  if (Buffer.isBuffer(src))
-    return {
-      size: src.length,
-      read: (buf, pos) => src.copy(buf, 0, pos, pos + buf.length),
-      close() {},
-    };
-  const fd = fs.openSync(src, "r");
-  return {
-    size: fs.fstatSync(fd).size,
-    read: (buf, pos) => fs.readSync(fd, buf, 0, buf.length, pos),
-    close: () => fs.closeSync(fd),
-  };
-}
-
-/** Записи zip: { name, method, csize, size, off }; file — путь или Buffer */
-export function zipEntries(file) {
-  const src = source(file);
-  const fd = { read: (buf, pos) => src.read(buf, pos) };
-  try {
-    const size = src.size;
-    const tailLen = Math.min(size, 65557);
-    const tail = Buffer.alloc(tailLen);
-    fd.read(tail, size - tailLen);
-    let eocd = -1;
-    for (let i = tailLen - 22; i >= 0; i--)
-      if (tail.readUInt32LE(i) === 0x06054b50) {
-        eocd = i;
-        break;
-      }
-    if (eocd < 0)
-      throw new Error(
-        `${Buffer.isBuffer(file) ? "вложенный jar" : path.basename(file)}: не zip`,
-      );
-    let count = tail.readUInt16LE(eocd + 10);
-    let cdSize = tail.readUInt32LE(eocd + 12);
-    let cdOff = tail.readUInt32LE(eocd + 16);
-    if (
-      (cdOff === 0xffffffff || count === 0xffff) &&
-      eocd >= 20 &&
-      tail.readUInt32LE(eocd - 20) === 0x07064b50
-    ) {
-      const z = Buffer.alloc(56);
-      fd.read(z, Number(tail.readBigUInt64LE(eocd - 20 + 8)));
-      count = Number(z.readBigUInt64LE(32));
-      cdSize = Number(z.readBigUInt64LE(40));
-      cdOff = Number(z.readBigUInt64LE(48));
-    }
-    const cd = Buffer.alloc(cdSize);
-    fd.read(cd, cdOff);
-    const out = [];
-    for (let p = 0; p + 46 <= cd.length && cd.readUInt32LE(p) === 0x02014b50;) {
-      const nameLen = cd.readUInt16LE(p + 28);
-      const extraLen = cd.readUInt16LE(p + 30);
-      const commentLen = cd.readUInt16LE(p + 32);
-      const e = {
-        name: cd.toString("utf8", p + 46, p + 46 + nameLen),
-        method: cd.readUInt16LE(p + 10),
-        csize: cd.readUInt32LE(p + 20),
-        size: cd.readUInt32LE(p + 24),
-        off: cd.readUInt32LE(p + 42),
-      };
-      for (let x = p + 46 + nameLen; x + 4 <= p + 46 + nameLen + extraLen;) {
-        const id = cd.readUInt16LE(x);
-        const len = cd.readUInt16LE(x + 2);
-        if (id === 1) {
-          let q = x + 4;
-          for (const k of ["size", "csize", "off"])
-            if (e[k] === 0xffffffff) {
-              e[k] = Number(cd.readBigUInt64LE(q));
-              q += 8;
-            }
-        }
-        x += 4 + len;
-      }
-      if (!e.name.endsWith("/")) out.push(e);
-      p += 46 + nameLen + extraLen + commentLen;
-    }
-    return out;
-  } finally {
-    src.close();
-  }
-}
-
-/** Содержимое записи zip; file — путь или Buffer */
-export function zipRead(file, e) {
-  const src = source(file);
-  try {
-    const h = Buffer.alloc(30);
-    src.read(h, e.off);
-    const start = e.off + 30 + h.readUInt16LE(26) + h.readUInt16LE(28);
-    const data = Buffer.alloc(e.csize);
-    src.read(data, start);
-    if (e.method === 0) return data;
-    if (e.method === 8) return zlib.inflateRawSync(data);
-    throw new Error(`сжатие ${e.method} не поддерживается`);
-  } finally {
-    src.close();
-  }
-}
 
 // ---------------------------------------------------------------- оглавление jar
 
@@ -168,6 +69,8 @@ export const platformAssets = () => assetJars;
 const NESTED = /^META-INF\/jarjar\/[^/]+\.jar$/;
 const nestedBufs = new Map();
 
+const modFile = (id) => (path.isAbsolute(id) ? id : path.join(MODS, id));
+
 function archiveSig(id) {
   if (id === PLATFORM || id === PLATFORM_SOURCES) {
     const p = platform();
@@ -177,13 +80,12 @@ function archiveSig(id) {
     return { file, sig: fs.statSync(file).mtimeMs };
   }
   const bang = id.indexOf("!");
-  const file =
-    bang < 0 ? path.join(MODS, id) : path.join(MODS, id.slice(0, bang));
+  const file = modFile(bang < 0 ? id : id.slice(0, bang));
   return { file: bang < 0 ? file : null, sig: fs.statSync(file).mtimeMs };
 }
 
 function outerFile(id) {
-  return path.join(MODS, id);
+  return modFile(id);
 }
 
 function archive(id) {
@@ -193,13 +95,14 @@ function archive(id) {
     const file = id === PLATFORM ? p.classes : p.sources;
     return { src: file, sig };
   }
+  const bang = id.lastIndexOf("!");
+  if (bang < 0) return { src: outerFile(id), sig };
   const c = nestedBufs.get(id);
   if (c && c.sig === sig) {
     nestedBufs.delete(id);
     nestedBufs.set(id, c);
     return { src: c.buf, sig };
   }
-  const bang = id.lastIndexOf("!");
   const r = readEntry(id.slice(0, bang), id.slice(bang + 1));
   if (!r) throw new Error(`в ${id.slice(0, bang)} нет ${id.slice(bang + 1)}`);
   nestedBufs.set(id, { sig, buf: r.data });

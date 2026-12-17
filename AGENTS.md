@@ -1,6 +1,6 @@
 # mc-item-icons — agent notes
 
-This repository is the destination for the independent package `@jason1258t/mc-item-icons`. It starts with package metadata; do not treat it as a complete migrated implementation.
+This repository is the destination for the independent package `@jason1258t/mc-item-icons`. It contains the standalone renderer and resource adapters; shared resource and ZIP primitives come from mc-resources.
 
 ## Workflow
 
