@@ -796,7 +796,7 @@ try {
   {
     const outRoot = path.join(tmp, "icons");
     const cacheRoot = path.join(tmp, "cache");
-    const makeScoped = (color) => {
+    const makeScoped = (color, height = 16) => {
       const layer = makeLayer(`scoped-${color[0]}`, {
         "assets/demo/models/item/scoped.json": JSON.stringify({
           display: { gui: { rotation: [30, 225, 0] } },
@@ -804,7 +804,7 @@ try {
           elements: [
             {
               from: [0, 0, 0],
-              to: [16, 16, 16],
+              to: [16, height, 16],
               faces: Object.fromEntries(
                 ["north", "south", "east", "west", "up", "down"].map((f) => [
                   f,
@@ -859,8 +859,84 @@ try {
         imgB: [imgB.width, imgB.height, imgB.rgb.slice(0, 4)],
       }),
     );
+    const rendererC = makeRenderer({
+      findAsset: () => null,
+      outIcons: outRoot,
+      cacheDir: cacheRoot,
+      size: 24,
+      runtime: makeScoped([200, 20, 20], 4),
+    });
+    const relC = rendererC.render("demo", "scoped");
+    assert.notDeepEqual(
+      pngA,
+      fs.readFileSync(path.join(outRoot, `${relC}.png`)),
+      "геометрия fallback должна входить в ключ общего дискового кеша",
+    );
     assert.ok(imgA.a.some((v) => v > 0));
     assert.equal(pngA.subarray(0, 8).toString("hex"), "89504e470d0a1a0a");
+  }
+
+  // Составная ветка flat loader обязана использовать палитру scoped runtime.
+  {
+    const layer = makeLayer("flat palette", {
+      "assets/demo/models/item/flat.json": JSON.stringify({
+        loader: "neoforge:fluid_container",
+        textures: { base: "demo:item/virtual" },
+      }),
+      "assets/demo/textures/item/base.png": paletteBase,
+      "assets/demo/textures/item/key.png": paletteKey,
+      "assets/demo/textures/item/perm.png": paletteOak,
+    });
+    const runtime = render.createRendererRuntime({
+      jars: {
+        jarList: () => {
+          throw new Error("default jar access запрещён");
+        },
+      },
+      fluid: { fluidLook: () => null, dyeColors: () => new Map() },
+      atlas: {
+        palettedTextures: () =>
+          new Map([
+            [
+              "demo:item/virtual",
+              {
+                base: "demo:item/base",
+                key: "demo:item/key",
+                perm: "demo:item/perm",
+              },
+            ],
+          ]),
+      },
+    });
+    const result = runtime.renderId([layer], "demo:flat", {
+      kind: "item",
+      size: 8,
+    });
+    assert.ok(result.png);
+    assert.ok(mapPng.decodePng(result.png).rgb.some((v) => v === 0xc80a0a));
+  }
+
+  // Одинаковое число записей не означает неизменное содержимое снимка.
+  {
+    let revision = 1;
+    let variant = "oak";
+    const runtime = render.createRendererRuntime({
+      jars: {
+        jarList: () => ["snapshot.jar"],
+        jarToc: () => [{ name: "assets/minecraft/atlases/blocks.json" }],
+        readEntry: () => ({ data: atlasBlock(variant, variant) }),
+      },
+      fluid: { fluidLook: () => null, dyeColors: () => new Map() },
+      stamp: () => revision,
+    });
+    assert.ok(runtime.palettedTextures().has("demo:item/boat_oak"));
+    variant = "spruce";
+    revision++;
+    assert.ok(runtime.palettedTextures().has("demo:item/boat_spruce"));
+    assert.equal(runtime.palettedTextures().has("demo:item/boat_oak"), false);
+    variant = "oak";
+    runtime.invalidate();
+    assert.ok(runtime.palettedTextures().has("demo:item/boat_oak"));
   }
 
   console.log(

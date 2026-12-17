@@ -52,7 +52,7 @@ const defaultApi = {
 // 7 — барометр Create Submarine (поза частей affine); 8 — слои item/generated (вёдра KubeJS: основа + жидкость)
 // 9 — загрузчик immersiveengineering:feedthrough (иконка проводного изолятора IE)
 // 10 — отдельное разрешение ссылок граней и готовых текстур OBJ/палитр/жидкостей
-const VERSION = 10;
+const VERSION = 11;
 
 /**
  * findAsset(ns, rel) — файл ресурса из распакованных jar (как в mods.mjs), outIcons — папка icons/ сайта,
@@ -125,6 +125,16 @@ export function makeRenderer({
       );
     });
 
+  const assetData = (ns, rel) => {
+    const f = findAsset(ns, rel);
+    if (f) return fs.readFileSync(f);
+    for (const l of layers.slice(1)) {
+      const data = l.read(`assets/${ns}/${rel}`);
+      if (data) return data;
+    }
+    return null;
+  };
+
   function key(model, flat) {
     const h = crypto.createHash("sha1").update(`${VERSION}|${size}`);
     for (const sp of flat?.specs ?? []) {
@@ -136,9 +146,11 @@ export function makeRenderer({
     }
     for (const c of model.chain) {
       const [ns, p] = c.id.split(":");
-      const f = findAsset(ns, `models/${p}.json`);
-      if (f) h.update(fs.readFileSync(f));
+      const data = assetData(ns, `models/${p}.json`);
+      if (data) h.update(data);
     }
+    // Встроенная или fallback-модель может не иметь файла в findAsset.
+    h.update(JSON.stringify([model.elements, model.quads, model.display]));
     const deref = (v, n = 0) =>
       typeof v === "string" && v.startsWith("#") && n < 10
         ? deref(model.textures[v.slice(1)], n + 1)
@@ -182,8 +194,8 @@ export function makeRenderer({
         );
       for (const c of pt.model.chain) {
         const [cns, cp] = c.id.split(":");
-        const f = findAsset(cns, `models/${cp}.json`);
-        if (f) h.update(fs.readFileSync(f));
+        const data = assetData(cns, `models/${cp}.json`);
+        if (data) h.update(data);
       }
       for (const v of Object.values(pt.model.textures)) {
         const d = typeof v === "string" && !v.startsWith("#") && texData(v);
@@ -196,10 +208,10 @@ export function makeRenderer({
         typeof model.loaderJson.model === "string"
           ? model.loaderJson.model.split(":")
           : null;
-      const f =
+      const data =
         obj &&
-        findAsset(obj.length > 1 ? obj[0] : "minecraft", obj[obj.length - 1]);
-      if (f) h.update(fs.readFileSync(f));
+        assetData(obj.length > 1 ? obj[0] : "minecraft", obj[obj.length - 1]);
+      if (data) h.update(data);
     }
     return h.digest("hex");
   }

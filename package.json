@@ -53,6 +53,5 @@
   "dependencies": {
     "@jason1258t/mc-resources": "0.1.0",
     "jvm-class-inspector": "0.1.0"
-  },
-  "private": true
+  }
 }

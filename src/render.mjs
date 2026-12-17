@@ -1128,7 +1128,7 @@ export function renderId(
       rt,
     );
     if (flat) {
-      const r = renderFlat(layers, flat.specs, size);
+      const r = renderFlat(layers, flat.specs, size, rt);
       lines.push(
         `плоский предмет, загрузчик ${m.loader}: слои ${flat.specs.map((x) => (x.mask ? `${x.id} по форме ${x.mask}` : x.id)).join(", ")}`,
       );
@@ -1277,7 +1277,8 @@ function providerStamp(jars, platformProvider) {
  *   manifest  — { mods } или функция () => Map
  *   fluid     — { fluidLook, dyeColors } (или fluidLook/dyeColors в options)
  *   atlas     — { palettedTextures, atlasSprites } (или palettedTextures/atlasSprites)
- *   stamp     — необязательный () => отпечаток состояния providers
+ *   stamp     — () => версия содержимого providers; при замене данных с теми же
+ *               именами/числом записей обязателен stamp либо invalidate()
  */
 export function createRendererRuntime(options = {}) {
   const jarOpt = options.jars ?? {};
