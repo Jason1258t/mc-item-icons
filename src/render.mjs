@@ -23,8 +23,15 @@ import fs from "node:fs";
 import path from "node:path";
 import { pathToFileURL } from "node:url";
 import { mods } from "./data.mjs";
-import { jarList, readEntry } from "./jars.mjs";
-import { fluidLook } from "./fluids.mjs";
+import { createFluidResolvers } from "./fluid-resolvers.mjs";
+import { dyeColors, fluidLook } from "./fluids.mjs";
+import {
+  jarList,
+  jarToc,
+  platform as platformOf,
+  platformAssets,
+  readEntry,
+} from "./jars.mjs";
 import { geoModel, isGeoId } from "./geoModels.mjs";
 import {
   codeBlockModel,
@@ -35,12 +42,18 @@ import {
   registryLoaders,
 } from "./models/index.mjs";
 import {
+  addonDirs,
+  atlasSprites,
   blockstatePath,
+  createLayers,
   findResource,
   loadModel,
+  minecraftResources,
   modelPath,
+  modJarsLayer,
   parseState,
   pickVariant,
+  platformLayers,
   readJsonRes,
   resLoc,
   resolveFaceTexture,
@@ -49,6 +62,8 @@ import {
   statePropsOf,
   texturePath,
 } from "./resources.mjs";
+
+export { attachmentParts } from "./models/ee-extras-attachments.mjs";
 
 const SHADE = {
   up: 1.0,
@@ -138,17 +153,11 @@ function shadeOf([nx, ny, nz]) {
 
 // ---------------------------------------------------------------- текстуры
 
-let paletted = null;
-/**
- * Текстуры, которых нет файлом: их делает атлас блоков при загрузке ресурсов — источник paletted_permutations в
- * assets/minecraft/atlases/blocks.json любого мода (TFC: полки tfc:block/wood/bookshelf/top_<дерево>, side_<дерево>,
- * пиломатериалы и таблички по палитрам дерева). Имя — <текстура>_<перестановка>. Карта id → { base, key, perm }.
- */
-export function palettedTextures() {
-  if (paletted) return paletted;
-  paletted = new Map();
-  for (const jar of jarList()) {
-    const e = readEntry(jar, "assets/minecraft/atlases/blocks.json");
+/** Текстуры атласа из jar-провайдера экземпляра (paletted_permutations) */
+function collectPaletted(jars) {
+  const paletted = new Map();
+  for (const jar of jars.jarList()) {
+    const e = jars.readEntry(jar, "assets/minecraft/atlases/blocks.json");
     let j = null;
     try {
       j = e ? JSON.parse(e.data.toString("utf8")) : null;
@@ -168,6 +177,15 @@ export function palettedTextures() {
     }
   }
   return paletted;
+}
+
+/**
+ * Текстуры, которых нет файлом: их делает атлас блоков при загрузке ресурсов — источник paletted_permutations в
+ * assets/minecraft/atlases/blocks.json любого мода (TFC: полки tfc:block/wood/bookshelf/top_<дерево>, side_<дерево>,
+ * пиломатериалы и таблички по палитрам дерева). Имя — <текстура>_<перестановка>. Карта id → { base, key, perm }.
+ */
+export function palettedTextures() {
+  return getDefaultRuntime().palettedTextures();
 }
 
 /**
@@ -205,12 +223,13 @@ function palettedImage(layers, spec) {
 }
 
 /** Текстура: { w, h, rgb, a, frames, from } или null; анимированная — первый кадр (квадрат по ширине) */
-export function loadTexture(layers, id, cache = new Map()) {
+export function loadTexture(layers, id, cache = new Map(), runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
   if (cache.has(id)) return cache.get(id);
   let t = null;
   const r = findResource(layers, texturePath(id));
   const pal =
-    !r && palettedTextures().get(id.includes(":") ? id : `minecraft:${id}`);
+    !r && rt.palettedTextures().get(id.includes(":") ? id : `minecraft:${id}`);
   if (pal) {
     const png = palettedImage(layers, pal);
     t = png && {
@@ -341,7 +360,8 @@ export function guiModel(layers, m) {
  * Помощники для обработчиков реестра (src/models/): ресурсы, модели, раскрытие вложенных частей,
  * предупреждения. warnings — Set, куда пишут обработчики.
  */
-export function modelContext(layers, warnings = new Set()) {
+export function modelContext(layers, warnings = new Set(), runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
   return {
     layers,
     warn: (msg) => warnings.add(msg),
@@ -349,17 +369,18 @@ export function modelContext(layers, warnings = new Set()) {
     inlineModel: (ref) => inlineModel(layers, ref),
     has: (tex) => Boolean(findResource(layers, texturePath(tex))),
     readJson: (p) => readJsonRes(layers, p),
-    expand: (parts) => expandParts(layers, parts, warnings),
+    expand: (parts) => expandParts(layers, parts, warnings, rt),
     resolveTexture,
     blockstatePath,
     pickVariant,
-    fluidLook,
+    fluidLook: rt.fluidLook,
+    dyeColors: rt.dyeColors,
   };
 }
 
 /** Части рисунка с раскрытыми загрузчиками (реестр models/: composite, конвейеры IE, рюкзаки…) */
-function expandParts(layers, parts, warnings) {
-  const ctx = modelContext(layers, warnings);
+function expandParts(layers, parts, warnings, runtime) {
+  const ctx = modelContext(layers, warnings, runtime);
   const out = [];
   for (const part of parts) {
     const m = part.model;
@@ -375,12 +396,12 @@ export const ieObjDrawable = (m) =>
   !m.loaderJson?.callbacks || Boolean(objCallback(m.loaderJson.callbacks));
 
 /** Модель предмета builtin/entity из реестра: { quads | parts, drawnBy } или null */
-export const codeModel = (layers, id, own, warnings) =>
-  codeItemModel(modelContext(layers, warnings), id, own);
+export const codeModel = (layers, id, own, warnings, runtime = null) =>
+  codeItemModel(modelContext(layers, warnings, runtime), id, own);
 
 /** Блок без модели, который рисуется тем же кодом, что его предмет (сундуки): { rotate, variants, drawnBy } или null */
-export const codeBlock = (layers, id, own, warnings) =>
-  codeBlockModel(modelContext(layers, warnings), id, own);
+export const codeBlock = (layers, id, own, warnings, runtime = null) =>
+  codeBlockModel(modelContext(layers, warnings, runtime), id, own);
 
 /**
  * Геометрия OBJ (neoforge:obj, ie_obj): треугольники в пикселях модели (0–16 = блок) с uv 0–1 (v сверху, как у
@@ -485,11 +506,13 @@ export function renderModel(
   layers,
   parts,
   { view = "gui", size = 256, aa = 4 } = {},
+  runtime = null,
 ) {
+  const rt = runtime ?? getDefaultRuntime();
   const warnings = new Set();
   const used = new Map();
   const texCache = new Map();
-  parts = expandParts(layers, parts, warnings);
+  parts = expandParts(layers, parts, warnings, rt);
   let rx;
   let ry;
   let rz = 0;
@@ -722,7 +745,7 @@ export function renderModel(
     if (Math.abs(det) < 1e-9 || (det < 0 && !q.nocull)) continue;
     let tex = null;
     if (q.tex) {
-      tex = loadTexture(layers, q.tex, texCache);
+      tex = loadTexture(layers, q.tex, texCache, rt);
       used.set(
         q.tex,
         tex ? (tex.error ? `${tex.from}: ${tex.error}` : tex.from) : null,
@@ -809,7 +832,7 @@ export function renderModel(
     if (Math.abs(det) < 1e-9) continue;
     let tex = null;
     if (tr.tex) {
-      tex = loadTexture(layers, tr.tex, texCache);
+      tex = loadTexture(layers, tr.tex, texCache, rt);
       used.set(
         tr.tex,
         tex ? (tex.error ? `${tex.from}: ${tex.error}` : tex.from) : null,
@@ -900,14 +923,15 @@ function downsample(src, S, ss) {
 // ---------------------------------------------------------------- плоское: предметы item/generated, текстуры
 
 /** Слои layer0… предмета item/generated — один рисунок по сетке самой крупной текстуры, увеличенный без сглаживания */
-export function renderGenerated(layers, model, size = 256) {
+export function renderGenerated(layers, model, size = 256, runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
   const specs = [];
   for (let i = 0; i < 16; i++) {
     const ref = model.textures[`layer${i}`];
     if (!ref) break;
     specs.push({ id: resolveTexture(model.textures, ref) ?? ref });
   }
-  const r = renderFlat(layers, specs, size);
+  const r = renderFlat(layers, specs, size, rt);
   if (!specs.length) r.warnings.push("у предмета нет слоёв layer0…");
   if (specs.length > 1)
     r.warnings.push(
@@ -920,8 +944,9 @@ export function renderGenerated(layers, model, size = 256) {
  * Плоские предметы с загрузчиком (как их видно в JEI и творческом) — реестр models/ (flat): вёдра NeoForge и IE,
  * сосуды и броня TFC. { specs, fluid?, wanted? } или null, если это не такой загрузчик.
  */
-export function flatLoaderSpecs(layers, model, itemId, look) {
-  const ctx = modelContext(layers);
+export function flatLoaderSpecs(layers, model, itemId, look, runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
+  const ctx = modelContext(layers, undefined, rt);
   if (look) ctx.fluidLook = look;
   return flatLoader(ctx, model, itemId);
 }
@@ -930,12 +955,13 @@ export function flatLoaderSpecs(layers, model, itemId, look) {
  * Слои плоского предмета: [{ id — текстура, mask — форма из этой текстуры (цвет берётся из id в той же точке),
  * tint — 0xAARRGGBB, умножение }] — снизу вверх, с прозрачностью, по сетке самой крупной текстуры.
  */
-export function renderFlat(layers, specs, size = 256) {
+export function renderFlat(layers, specs, size = 256, runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
   const warnings = [];
   const used = new Map();
   const ready = [];
   const load = (id) => {
-    const t = loadTexture(layers, id);
+    const t = loadTexture(layers, id, undefined, rt);
     used.set(id, t && !t.error ? t.from : null);
     if (!t || t.error) warnings.push(`нет текстуры ${id}`);
     return t && !t.error ? t : null;
@@ -1023,7 +1049,9 @@ export function renderId(
   layers,
   id,
   { kind, state, view = "gui", size = 256, aa = 4, decorateParts, ...geo } = {},
+  runtime = null,
 ) {
+  const rt = runtime ?? getDefaultRuntime();
   if (!id)
     return {
       png: null,
@@ -1032,7 +1060,7 @@ export function renderId(
       ],
     };
   if (kind === "geo" || (!kind && isGeoId(id)))
-    return renderGeo(layers, id, { view, size, aa, ...geo });
+    return renderGeo(layers, id, { view, size, aa, ...geo }, rt);
   const { ns, path: p } = resLoc(id);
   const hasItem = () =>
     Boolean(findResource(layers, modelPath(`${ns}:item/${p}`)));
@@ -1096,7 +1124,8 @@ export function renderId(
       layers,
       m,
       k === "item" ? `${ns}:${p}` : null,
-      fluidLook,
+      rt.fluidLook,
+      rt,
     );
     if (flat) {
       const r = renderFlat(layers, flat.specs, size);
@@ -1113,11 +1142,11 @@ export function renderId(
       return { png: r.png, lines };
     }
     const cw = new Set();
-    const code = m.entity ? codeModel(layers, `${ns}:${p}`, m, cw) : null;
+    const code = m.entity ? codeModel(layers, `${ns}:${p}`, m, cw, rt) : null;
     for (const w of cw) lines.push(`⚠ ${w}`);
     if (code?.parts) {
       lines.push(`рисуется кодом (builtin/entity) — ${code.drawnBy}`);
-      const r = renderModel(layers, code.parts, { view, size, aa });
+      const r = renderModel(layers, code.parts, { view, size, aa }, rt);
       for (const [t, from] of r.textures)
         lines.push(`  текстура ${t}: ${from ?? "❌ нет"}`);
       for (const w of r.warnings) lines.push(`⚠ ${w}`);
@@ -1136,7 +1165,7 @@ export function renderId(
       };
     }
     if (m.generated) {
-      const r = renderGenerated(layers, m, size);
+      const r = renderGenerated(layers, m, size, rt);
       lines.push(
         `предмет item/generated: слои ${Object.keys(m.textures)
           .filter((x) => x.startsWith("layer"))
@@ -1150,7 +1179,7 @@ export function renderId(
     parts = [{ model: m, x: 0, y: 0 }];
   }
   if (decorateParts) parts = decorateParts(parts);
-  const r = renderModel(layers, parts, { view, size, aa });
+  const r = renderModel(layers, parts, { view, size, aa }, rt);
   for (const [t, from] of r.textures)
     lines.push(`  текстура ${t}: ${from ?? "❌ нет"}`);
   for (const pm of parts)
@@ -1162,19 +1191,30 @@ export function renderId(
   return { png: r.png, lines };
 }
 
-function renderGeo(layers, id, { view, size, aa, texture, bones, silhouette }) {
+function renderGeo(
+  layers,
+  id,
+  { view, size, aa, texture, bones, silhouette },
+  runtime,
+) {
+  const rt = runtime ?? getDefaultRuntime();
   const g = geoModel(layers, id, {
     texture,
     bones,
     silhouette,
-    loadTexture: (id2, c) => loadTexture(layers, id2, c),
+    loadTexture: (id2, c) => loadTexture(layers, id2, c, rt),
   });
   if (g.error) return { png: null, lines: g.lines };
-  const r = renderModel(layers, [{ model: g.model, x: 0, y: 0 }], {
-    view,
-    size,
-    aa,
-  });
+  const r = renderModel(
+    layers,
+    [{ model: g.model, x: 0, y: 0 }],
+    {
+      view,
+      size,
+      aa,
+    },
+    rt,
+  );
   const lines = [...g.lines];
   for (const w of [
     ...g.warnings,
@@ -1187,9 +1227,197 @@ function renderGeo(layers, id, { view, size, aa, texture, bones, silhouette }) {
   return { png: r.png, lines };
 }
 
+// ---------------------------------------------------------------- экземпляр runtime
+
+/** Отпечаток текущего состояния providers: при изменении кеши экземпляра сбрасываются */
+function providerStamp(jars, platformProvider) {
+  const parts = [];
+  try {
+    const list = jars.jarList();
+    parts.push(
+      list
+        .map((jar) => {
+          try {
+            return `${jar}:${jars.jarToc(jar).length}`;
+          } catch {
+            return jar;
+          }
+        })
+        .join("\u0000"),
+    );
+  } catch (e) {
+    parts.push(`!${e.message}`);
+  }
+  try {
+    const p = platformProvider.platform();
+    parts.push(p?.classes ?? "", p?.sources ?? "");
+  } catch {
+    parts.push("!");
+  }
+  try {
+    const a = platformProvider.platformAssets() ?? {};
+    parts.push(a.minecraft ?? "", a.neoforge ?? "", a.mappings ?? "");
+  } catch {
+    parts.push("!");
+  }
+  return parts.join("\u0001");
+}
+
+/**
+ * Экземпляр рендера с явно переданными providers/резолверами и собственными
+ * кешами: atlas (paletted_permutations), fluids/dyes, jar-оглавления через
+ * providers, слои ресурсов и manifest. Взаимного влияния между экземплярами нет.
+ *
+ * options:
+ *   resources — { createLayers, resourceLayers, addonDirs, minecraftResources,
+ *                 modJarsLayer, platformLayers, atlasSprites }
+ *   jars      — { jarList, jarToc, readEntry }
+ *   platform  — { platform, platformAssets } (вызываются при каждом обращении,
+ *               поэтому поздний setPlatformAssets виден)
+ *   manifest  — { mods } или функция () => Map
+ *   fluid     — { fluidLook, dyeColors } (или fluidLook/dyeColors в options)
+ *   atlas     — { palettedTextures, atlasSprites } (или palettedTextures/atlasSprites)
+ *   stamp     — необязательный () => отпечаток состояния providers
+ */
+export function createRendererRuntime(options = {}) {
+  const jarOpt = options.jars ?? {};
+  const jars = {
+    jarList: jarOpt.jarList ?? jarList,
+    jarToc: jarOpt.jarToc ?? jarToc,
+    readEntry: jarOpt.readEntry ?? readEntry,
+  };
+  const platformOpt = options.platform ?? {};
+  const platformProvider = {
+    platform: platformOpt.platform ?? platformOf,
+    platformAssets: platformOpt.platformAssets ?? platformAssets,
+  };
+  const resourceOpt = options.resources ?? {};
+  const resources = {
+    createLayers:
+      resourceOpt.createLayers ?? resourceOpt.resourceLayers ?? createLayers,
+    resourceLayers:
+      resourceOpt.resourceLayers ?? resourceOpt.createLayers ?? resourceLayers,
+    addonDirs: resourceOpt.addonDirs ?? addonDirs,
+    minecraftResources: resourceOpt.minecraftResources ?? minecraftResources,
+    modJarsLayer: resourceOpt.modJarsLayer ?? modJarsLayer,
+    platformLayers: resourceOpt.platformLayers ?? platformLayers,
+    atlasSprites: resourceOpt.atlasSprites ?? atlasSprites,
+  };
+  const manifestOpt = options.manifest ?? {};
+  const manifest =
+    typeof manifestOpt === "function"
+      ? manifestOpt
+      : (manifestOpt.mods ?? mods);
+  const fluidOpt = options.fluid ?? {};
+  const customFluidLook = options.fluidLook ?? fluidOpt.fluidLook;
+  const customDyeColors = options.dyeColors ?? fluidOpt.dyeColors;
+  const atlasOpt = options.atlas ?? {};
+  const customPaletted = options.palettedTextures ?? atlasOpt.palettedTextures;
+  const customAtlasSprites = options.atlasSprites ?? atlasOpt.atlasSprites;
+  const stamp = options.stamp ?? (() => providerStamp(jars, platformProvider));
+  const caches = {
+    paletted: null,
+    palettedStamp: undefined,
+    fluid: { ns: new Map(), dyes: { value: null }, fluid: new Map() },
+  };
+  let fluidResolvers = null;
+  if (!(
+    typeof customFluidLook === "function" &&
+    typeof customDyeColors === "function"
+  ))
+    fluidResolvers = createFluidResolvers(
+      { ...jars, ...platformProvider, stamp },
+      caches.fluid,
+    );
+
+  const palettedTextures = () => {
+    if (typeof customPaletted === "function") return customPaletted();
+    let next;
+    try {
+      next = stamp();
+    } catch {
+      next = undefined;
+    }
+    if (caches.paletted && next === caches.palettedStamp)
+      return caches.paletted;
+    caches.paletted = collectPaletted(jars);
+    caches.palettedStamp = next;
+    return caches.paletted;
+  };
+
+  const runtime = {
+    providers: {
+      resources,
+      jars,
+      platform: platformProvider,
+      manifest,
+      fluid: {
+        fluidLook: customFluidLook ?? fluidResolvers?.fluidLook,
+        dyeColors: customDyeColors ?? fluidResolvers?.dyeColors,
+      },
+      atlas: { palettedTextures: customPaletted ?? palettedTextures },
+    },
+    caches,
+    fluidLook: customFluidLook ?? fluidResolvers.fluidLook,
+    dyeColors: customDyeColors ?? fluidResolvers.dyeColors,
+    palettedTextures,
+    invalidate() {
+      caches.paletted = null;
+      caches.palettedStamp = undefined;
+      fluidResolvers?.reset();
+    },
+    loadTexture: (layers, id, cache) => loadTexture(layers, id, cache, runtime),
+    renderModel: (layers, parts, opts) =>
+      renderModel(layers, parts, opts, runtime),
+    renderId: (layers, id, opts) => renderId(layers, id, opts, runtime),
+    renderFlat: (layers, specs, size) =>
+      renderFlat(layers, specs, size, runtime),
+    renderGenerated: (layers, model, size) =>
+      renderGenerated(layers, model, size, runtime),
+    renderCli: (argv) => renderCli(argv, runtime),
+    modelContext: (layers, warnings) => modelContext(layers, warnings, runtime),
+    codeModel: (layers, id, own, warnings) =>
+      codeModel(layers, id, own, warnings, runtime),
+    codeBlock: (layers, id, own, warnings) =>
+      codeBlock(layers, id, own, warnings, runtime),
+    flatLoaderSpecs: (layers, model, itemId, look) =>
+      flatLoaderSpecs(layers, model, itemId, look, runtime),
+    objTriangles,
+    guiModel,
+    textureImage,
+    ieObjDrawable,
+    DRAWN_LOADERS,
+    mods: manifest,
+    createLayers: (...args) => resources.createLayers(...args),
+    resourceLayers: (...args) => resources.resourceLayers(...args),
+    addonDirs: () => resources.addonDirs(),
+    minecraftResources: () => resources.minecraftResources(),
+    modJarsLayer: () => resources.modJarsLayer(),
+    platformLayers: () => resources.platformLayers(),
+    atlasSprites: (layers) =>
+      (customAtlasSprites ?? resources.atlasSprites)(layers),
+    jarList: () => jars.jarList(),
+    jarToc: (jar) => jars.jarToc(jar),
+    readEntry: (jar, name) => jars.readEntry(jar, name),
+    platform: () => platformProvider.platform(),
+    platformAssets: () => platformProvider.platformAssets(),
+  };
+  return runtime;
+}
+
+let defaultRuntime = null;
+function getDefaultRuntime() {
+  if (!defaultRuntime)
+    defaultRuntime = createRendererRuntime({
+      fluid: { fluidLook, dyeColors },
+    });
+  return defaultRuntime;
+}
+
 // ---------------------------------------------------------------- командная строка
 
-export function renderCli(argv) {
+export function renderCli(argv, runtime = null) {
+  const rt = runtime ?? getDefaultRuntime();
   const opts = {
     out: ".",
     size: 256,
@@ -1220,17 +1448,22 @@ export function renderCli(argv) {
   }
   const own = new Set(fs.readdirSync(path.join(dir, "assets")));
   const skip = new Set(
-    [...mods().values()].filter((m) => own.has(m.id)).map((m) => m.jar),
+    [...rt.mods().values()].filter((m) => own.has(m.id)).map((m) => m.jar),
   );
-  const layers = resourceLayers({ addon: path.resolve(dir) }, true, skip);
+  const layers = rt.createLayers({ addon: path.resolve(dir) }, true, skip);
   fs.mkdirSync(opts.out, { recursive: true });
   let failed = 0;
   for (const id of ids) {
-    const r = renderId(layers, id, {
-      ...opts,
-      size: Number(opts.size),
-      aa: Number(opts.aa),
-    });
+    const r = renderId(
+      layers,
+      id,
+      {
+        ...opts,
+        size: Number(opts.size),
+        aa: Number(opts.aa),
+      },
+      rt,
+    );
     const file = path.join(
       opts.out,
       `${resLoc(id).path.replaceAll("/", "_")}.png`,

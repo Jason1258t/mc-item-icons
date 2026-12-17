@@ -242,7 +242,9 @@ export default {
         vanilla(id) && chain.includes("minecraft:item/template_banner"),
       build(ctx, id) {
         const color = colorOf(pathOf(id), "banner");
-        const tint = color ? dyeColors().get(color.toUpperCase()) : null;
+        const tint = color
+          ? (ctx.dyeColors ?? dyeColors)().get(color.toUpperCase())
+          : null;
         if (tint == null) return null;
         const ps = base()
           .t(0.5, 0.5, 0.5)

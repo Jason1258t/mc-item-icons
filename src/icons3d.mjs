@@ -32,6 +32,19 @@ import {
   resolveTexture,
 } from "./resources.mjs";
 
+const defaultApi = {
+  palettedTextures,
+  fluidLook,
+  modJarsLayer,
+  platformLayers,
+  codeModel,
+  codeBlock,
+  flatLoaderSpecs,
+  renderFlat,
+  renderGenerated,
+  renderModel,
+};
+
 /** Поднять, если изменился рисунок (генератор, размер) — старый кеш не подойдёт */
 // 2 — модели OBJ, composite, separate_transforms, conf_sides IE; 3 — без пустых картинок; 4 — без ie_obj и пурпурных;
 // 5 — поворот вида как в игре (было зеркально), окраска tintindex, ie_obj с переворотом v, z у display.gui;
@@ -45,7 +58,14 @@ const VERSION = 10;
  * findAsset(ns, rel) — файл ресурса из распакованных jar (как в mods.mjs), outIcons — папка icons/ сайта,
  * cacheDir — кеш картинок. Возвращает render(ns, p) → путь иконки внутри icons/ или null (рисовать нечего).
  */
-export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
+export function makeRenderer({
+  findAsset,
+  outIcons,
+  cacheDir,
+  size = 96,
+  runtime = null,
+}) {
+  const api = runtime ?? defaultApi;
   const file = (p) => {
     const m = p.match(/^assets\/([^/]+)\/(.+)$/);
     return m ? findAsset(m[1], m[2]) : null;
@@ -60,7 +80,7 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
     },
     list: () => [],
   };
-  const layers = [layer, modJarsLayer(), ...platformLayers()];
+  const layers = [layer, api.modJarsLayer(), ...api.platformLayers()];
   const dir = path.join(cacheDir, "icons3d");
   fs.mkdirSync(dir, { recursive: true });
   const stats = {
@@ -85,7 +105,7 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
       const d = l.read(`assets/${ns}/textures/${p}.png`);
       if (d) return d;
     }
-    const pal = palettedTextures().get(`${ns}:${p}`);
+    const pal = api.palettedTextures().get(`${ns}:${p}`);
     if (pal) {
       const parts = [pal.base, pal.key, pal.perm].map((x) => texData(x));
       if (parts.every(Boolean)) return Buffer.concat(parts);
@@ -101,7 +121,7 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
       return (
         t &&
         !texFile(t) &&
-        palettedTextures().has(t.includes(":") ? t : `minecraft:${t}`)
+        api.palettedTextures().has(t.includes(":") ? t : `minecraft:${t}`)
       );
     });
 
@@ -188,7 +208,9 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
     const own = loadModel(layers, `${ns}:item/${p}`);
     if (own.missing.length || own.errors.length) return null;
     let model = guiModel(layers, own);
-    const code = model.entity ? codeModel(layers, `${ns}:${p}`, model) : null;
+    const code = model.entity
+      ? api.codeModel(layers, `${ns}:${p}`, model)
+      : null;
     if (code?.quads)
       model = {
         ...model,
@@ -204,7 +226,12 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
         codeParts: code.parts,
         drawnBy: code.drawnBy,
       };
-    const loaderFlat = flatLoaderSpecs(layers, model, `${ns}:${p}`, fluidLook);
+    const loaderFlat = api.flatLoaderSpecs(
+      layers,
+      model,
+      `${ns}:${p}`,
+      api.fluidLook,
+    );
     if (loaderFlat && !loaderFlat.specs.length) return null;
     if (loaderFlat?.wanted && !loaderFlat.fluid)
       stats.noFluid.push(loaderFlat.wanted);
@@ -236,12 +263,16 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
     } else {
       try {
         const r = loaderFlat
-          ? renderFlat(layers, loaderFlat.specs, size)
+          ? api.renderFlat(layers, loaderFlat.specs, size)
           : flat
-            ? renderGenerated(layers, model, size)
-            : renderModel(layers, model.codeParts ?? [{ model, x: 0, y: 0 }], {
-                size,
-              });
+            ? api.renderGenerated(layers, model, size)
+            : api.renderModel(
+                layers,
+                model.codeParts ?? [{ model, x: 0, y: 0 }],
+                {
+                  size,
+                },
+              );
         png = r.warnings.some((w) =>
           /нет элементов|нет файла|нет граней|нет текстуры|нет материалов/.test(
             w,
@@ -270,7 +301,7 @@ export function makeRenderer({ findAsset, outIcons, cacheDir, size = 96 }) {
   function blockCode(ns, p) {
     const own = loadModel(layers, `${ns}:item/${p}`);
     if (own.missing.length || own.errors.length) return null;
-    return codeBlock(layers, `${ns}:${p}`, guiModel(layers, own));
+    return api.codeBlock(layers, `${ns}:${p}`, guiModel(layers, own));
   }
 
   return { render, stats, layers, blockCode };
