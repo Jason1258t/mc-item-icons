@@ -1,7 +1,6 @@
 {
   "name": "@jason1258t/mc-item-icons",
   "version": "0.1.0",
-  "private": true,
   "description": "Рендер иконок предметов Minecraft с подключаемыми обработчиками моделей.",
   "type": "module",
   "license": "MIT",
