@@ -1,0 +1,19 @@
+Сторонние компоненты
+====================
+
+Этот пакет содержит код, перенесённый из репозитория tfc-scripts
+(https://github.com/Jason1258t/tfc-scripts), с разрешения владельца,
+распространяемый по лицензии MIT.
+
+Зависимости пакета:
+
+- @jason1258t/mc-resources 0.1.0 — MIT (см. https://github.com/Jason1258t/mc-resources)
+- jvm-class-inspector 0.1.0 — MIT (см. https://github.com/Jason1258t/jvm-class-inspector)
+- oxlint 1.98.0 — MIT (devDependency)
+- prettier 3.10.3 — MIT (devDependency)
+
+Исходный код Minecraft и модов (jar, текстуры, модели, блокстейты) не
+включается в пакет и не распространяется. Пакет только читает такие ресурсы
+из jar и папок, переданных пользователем во время работы.
+
+Права на собственные изменения проекта: Jason1258t, MIT.
